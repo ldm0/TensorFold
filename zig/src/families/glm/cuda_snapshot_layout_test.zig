@@ -36,6 +36,7 @@ fn fixture(d: *cuda.Driver, w: *weights.Weights, layers: []weights.Layer) !state
     w.config = .{};
     w.share = try shard.Share.of(&w.config, 0, 2);
     w.layers = layers;
+    w.mtp = null;
     return state.State.init(t.allocator, d, w, 4096);
 }
 

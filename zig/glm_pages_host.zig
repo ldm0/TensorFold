@@ -84,6 +84,8 @@ const Fixture = struct {
         f.e.images = null;
         f.e.pages = null;
         f.e.w = undefined;
+        f.e.w.mtp = null;
+        f.e.mtp = false;
         f.e.w.config = .{ .layers = 2, .kv_lora = 16, .i_dim = 8, .hidden = 64 };
         f.e.w.share = try glm.shard.Share.of(&f.e.w.config, 0, 2);
         f.layers[0].mixer = .{ .mla = undefined };
@@ -116,7 +118,6 @@ test "GLM pages: TF_KV_SHARE's slot, counted before the pool is made, is the sta
     var f: Fixture = undefined;
     try f.prepare();
     f.e.c = f.e.w.config;
-    f.e.mtp = false;
     f.e.share_pages = true;
     const slot = glm.pages.shareSlot(&f.e);
     f.p = try f.make(1);

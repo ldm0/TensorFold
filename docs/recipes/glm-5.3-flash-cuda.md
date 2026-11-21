@@ -108,6 +108,9 @@ drafted at one stream, and about 1,430 prompt tokens a second from 2,048 to 65,5
 
 ## Verified copy drafts
 
+With DFlash2, `--drafter` loads the Q4 output projection for drafting and omits the checkpoint's target MTP layer.
+The omitted layer needs no prefill pass, KV rows or forward buffers. Native MTP without an external drafter loads both.
+
 `TF_GLM_COPIES=1` on rank 0 tries the lane host's cost-priced root/context copies, with a four-token history match.
 Unset or 0 retains the existing policy. Copies use the normal target verify/partial-keep path and require no external
 drafter; `--no-drafts` and `"draft": false` remain plain. MTP uses its timed window prices; DFlash2 keeps its seed

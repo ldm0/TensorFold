@@ -35,6 +35,7 @@ test "GLM FP8 KV: requested latent caches use codes and scales and save their ac
     layers[0].mixer = .{ .kda = undefined };
     layers[1].mixer = .{ .mla = undefined };
     var w: weights.Weights = undefined;
+    w.mtp = @as(weights.Mtp, undefined);
     w.config = .{};
     w.share = try shard.Share.of(&w.config, 0, 2);
     w.layers = &layers;
@@ -45,7 +46,7 @@ test "GLM FP8 KV: requested latent caches use codes and scales and save their ac
     defer fp.deinit();
     try t.expectEqual(@as(u64, 0), bf.caches[0].ls);
     try t.expectEqual(fp.caches[0].lc + capacity * 512, fp.caches[0].ls);
-    try t.expectEqual(fp.mtp_caches.lc + capacity * 512, fp.mtp_caches.ls);
+    try t.expectEqual(fp.mtp_caches.?.lc + capacity * 512, fp.mtp_caches.?.ls);
     try t.expectEqual(2 * capacity * 508, bf.arena.buf.len - fp.arena.buf.len);
 }
 
@@ -222,6 +223,7 @@ test "GLM KV host: a prompt MTP chunk's pooled keys take their own page stride, 
     layers[0].mixer = .{ .kda = undefined };
     layers[1].mixer = .{ .mla = undefined };
     var w: weights.Weights = undefined;
+    w.mtp = @as(weights.Mtp, undefined);
     w.config = .{};
     w.layers = &layers;
     const ps = state.pageBytes(&w);
@@ -270,6 +272,7 @@ fn allocateState(gpa: std.mem.Allocator) !void {
     layers[0].mixer = .{ .kda = undefined };
     layers[1].mixer = .{ .mla = undefined };
     var w: weights.Weights = undefined;
+    w.mtp = null;
     w.config = .{};
     w.share = try shard.Share.of(&w.config, 0, 2);
     w.layers = &layers;
@@ -286,6 +289,7 @@ test "GLM FP8 KV: canonical per-rank state bytes at configured long windows are 
     var d = Fake.driver();
     var layers: [45]weights.Layer = undefined;
     var w: weights.Weights = undefined;
+    w.mtp = @as(weights.Mtp, undefined);
     w.config = .{};
     w.share = try shard.Share.of(&w.config, 0, 2);
     var mla: usize = 0;

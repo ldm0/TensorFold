@@ -56,11 +56,11 @@ pub const Plan = struct {
 
     fn make(st: *const State, c: *const Config, at: usize, head: ?usize, shared: usize, sizing: bool, half: ?u1) !Plan {
         if (at > st.capacity or st.caches.len > @import("config.zig").max_layers) return error.SnapshotShape;
-        if (st.rings.len != 2 * (st.caches.len + 1)) return error.SnapshotShape;
+        if (st.rings.len != 2 * (st.caches.len + @intFromBool(st.mtp_caches != null))) return error.SnapshotShape;
         if (shared > 0 and (st.table == 0 or shared * page_rows > at)) return error.SnapshotShape; // pages below `at` only
         var p: Plan = .{ .ids = st.pages, .sizing = sizing, .shared = shared, .half = half };
-        // a paged sequence's caches are its pages: its fields up to them end at its first ring
-        const first = if (st.table != 0) st.rings[0] else if (st.caches.len > 0) st.caches[0].lc else st.mtp_caches.lc;
+        // On pages the first local cache part is a ring; without caches the prefix ends at the tail.
+        const first = if (st.rings.len == 0) st.mtp_pos_dev else if (st.table != 0) st.rings[0] else if (st.caches.len > 0) st.caches[0].lc else st.mtp_caches.?.lc;
         if (first < st.arena.buf.ptr) return error.SnapshotShape;
         if (half) |h| {
             // the arena head in two parts around the dead half: [start, dead) and [dead + len, first)
@@ -73,7 +73,7 @@ pub const Plan = struct {
         for (st.caches, 0..) |x, j| try p.rows(st, c, x, j, at);
         if (head) |n| {
             if (n > st.capacity) return error.SnapshotShape;
-            try p.rows(st, c, st.mtp_caches, st.caches.len, n);
+            try p.rows(st, c, st.mtp_caches orelse return error.SnapshotShape, st.caches.len, n);
         }
         if (st.mtp_pos_dev < st.arena.buf.ptr or st.mtp_pos_dev - st.arena.buf.ptr > st.arena.buf.len)
             return error.SnapshotShape;

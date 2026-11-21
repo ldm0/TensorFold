@@ -83,7 +83,7 @@ fn cutDepths(m: lanes.Model, shared: bool) !std.ArrayList(u32) {
 
 test "zero grant: a GLM DFlash2 stream cut to none drafts again within a few rounds while its peers decode" {
     var e: engine.Engine = undefined;
-    e.mtp = true;
+    e.mtp = false;
     e.drafter = @ptrFromInt(16);
     var b: @import("cuda_lanes.zig").Lanes = undefined;
     b.x.e = &e;

@@ -65,6 +65,11 @@ pub fn mlaLayers(w: *const weights.Weights) usize {
     return nd;
 }
 
+/// Include the target MTP layer only when its weights are loaded.
+fn cacheLayers(w: *const weights.Weights) usize {
+    return mlaLayers(w) + @intFromBool(w.mtp != null);
+}
+
 /// One cache's part of a page: its latent rows, then their pools' keys.
 fn pageCacheBytes(c: anytype) usize {
     return page_rows * c.kv_lora * 2 + page_rows / sparse.pool * c.i_dim * 2;
@@ -76,12 +81,12 @@ fn pkCacheBytes(c: anytype) usize {
 }
 
 pub fn pkPageBytes(w: *const weights.Weights) u64 {
-    return (mlaLayers(w) + 1) * pkCacheBytes(&w.config);
+    return @max(cacheLayers(w), 1) * pkCacheBytes(&w.config);
 }
 
-/// A page's bytes: every DSA layer's part, then the MTP layer's (13,056 a row on GLM-5.3-Flash).
+/// A page's bytes for its loaded attention layers; a thin KDA-only run still has a nonzero stride.
 pub fn pageBytes(w: *const weights.Weights) u64 {
-    return (mlaLayers(w) + 1) * pageCacheBytes(&w.config);
+    return @max(cacheLayers(w), 1) * pageCacheBytes(&w.config);
 }
 
 /// Cache `j`'s rows on pages: its part of page 0 at `p.kv`, the others through the table.
@@ -109,7 +114,7 @@ fn stateSizes(gpa: std.mem.Allocator, w: *const weights.Weights, capacity: usize
     try sizes.appendSlice(gpa, &.{ 4, nk * 3 * 3 * n * 2, 2 * nk * s.kda.len() * kda.dk * kda.dv * 4, nk * window_rows * kw * 2 });
     try sizes.appendSlice(gpa, &.{ nk * window_rows * n * 4, nk * window_rows * n * 2, nk * window_rows * n * 4, nk * window_rows * s.kda.len() * 4 });
     const lc_bytes = try latent.cacheBytes(capacity, c.kv_lora, kv8);
-    for (0..nd + 1) |_| try sizes.appendSlice(gpa, &.{ rows * lc_bytes, ring_rows * c.i_dim * 2, ring_rows * c.i_dim * 2, rows * pk_rows * c.i_dim * 2 });
+    for (0..nd + @intFromBool(w.mtp != null)) |_| try sizes.appendSlice(gpa, &.{ rows * lc_bytes, ring_rows * c.i_dim * 2, ring_rows * c.i_dim * 2, rows * pk_rows * c.i_dim * 2 });
     try sizes.appendSlice(gpa, &.{ 4, c.hidden * 2 }); // MTP position and sequence-owned first-draft row
     if (table) |t| try sizes.append(gpa, t * 4);
     return sizes.toOwnedSlice(gpa);
@@ -388,14 +393,14 @@ pub const State = struct {
     caches: []dsa_block.Caches,
     mtp_len: usize = 0, // rows in the MTP layer's caches
     mtp_pos_dev: u64, // i32
-    mtp_caches: dsa_block.Caches, // the MTP layer's latent rows, index keys, gates and pooled keys (the Python family's index[-1])
+    mtp_caches: ?dsa_block.Caches, // native MTP's latent rows, index rings and pooled keys
     conv_c: usize,
     rec_layer: usize,
     proj_layer: usize,
     proj_row: usize,
     ring_rows: usize, // index rows each ring holds: min(capacity, index_ring)
     ring_row: usize, // bytes of one index row
-    rings: []u64, // each DSA layer's ik ring then ig ring, the MTP layer's last: [layers + 1][2]
+    rings: []u64, // ik and ig for each DSA layer, followed by native MTP's pair when present
     base: usize = 0, // the first position the main rings hold (their pointers are ring - base rows)
     mtp_base: usize = 0,
     prompt_hidden: u64, // first-draft row owned and charged by this sequence arena
@@ -443,13 +448,17 @@ pub const State = struct {
         @memset(cur, 0);
         const caches = try gpa.alloc(dsa_block.Caches, nd);
         errdefer gpa.free(caches);
-        for (caches, 0..) |*x, j| x.* = .{ .lc = p[8 + 4 * j], .ls = if (kv8) p[8 + 4 * j] + capacity * c.kv_lora else 0, .ik = p[9 + 4 * j], .ig = p[10 + 4 * j], .pk = p[11 + 4 * j], .pk_rows = pk_rows };
-        const rings = try gpa.alloc(u64, 2 * (nd + 1));
-        for (0..nd + 1) |j| rings[2 * j ..][0..2].* = .{ p[9 + 4 * j], p[10 + 4 * j] };
+        const scale_offset: ?usize = if (kv8) capacity * c.kv_lora else null;
+        for (caches, 0..) |*x, j| x.* = cachePart(p[8 + 4 * j ..][0..4], scale_offset, pk_rows);
+        const count = nd + @intFromBool(w.mtp != null);
+        const rings = try gpa.alloc(u64, 2 * count);
+        for (0..count) |j| rings[2 * j ..][0..2].* = .{ p[9 + 4 * j], p[10 + 4 * j] };
         const ring_rows = @min(capacity, index_ring);
-        var st: State = .{ .ring_rows = ring_rows, .ring_row = c.i_dim * 2, .rings = rings, .arena = a, .gpa = gpa, .capacity = capacity, .pos_dev = p[0], .conv = p[1], .rec = p[2], .proj = p[3], .save_k = p[4], .save_v = p[5], .save_g = p[6], .save_b = p[7], .cur = cur, .heads = s.kda.len(), .mtp_caches = .{ .lc = p[8 + 4 * nd], .ls = if (kv8) p[8 + 4 * nd] + capacity * c.kv_lora else 0, .ik = p[9 + 4 * nd], .ig = p[10 + 4 * nd], .pk = p[11 + 4 * nd], .pk_rows = pk_rows }, .mtp_pos_dev = p[12 + 4 * nd], .prompt_hidden = p[13 + 4 * nd], .kda_layers = nk, .caches = caches, .conv_c = 3 * n, .rec_layer = s.kda.len() * kda.dk * kda.dv * 4, .proj_layer = window_rows * kw, .proj_row = kw };
+        const tail = 8 + 4 * count;
+        const mtp: ?dsa_block.Caches = if (w.mtp != null) cachePart(p[8 + 4 * nd ..][0..4], scale_offset, pk_rows) else null;
+        var st: State = .{ .ring_rows = ring_rows, .ring_row = c.i_dim * 2, .rings = rings, .arena = a, .gpa = gpa, .capacity = capacity, .pos_dev = p[0], .conv = p[1], .rec = p[2], .proj = p[3], .save_k = p[4], .save_v = p[5], .save_g = p[6], .save_b = p[7], .cur = cur, .heads = s.kda.len(), .mtp_caches = mtp, .mtp_pos_dev = p[tail], .prompt_hidden = p[tail + 1], .kda_layers = nk, .caches = caches, .conv_c = 3 * n, .rec_layer = s.kda.len() * kda.dk * kda.dv * 4, .proj_layer = window_rows * kw, .proj_row = kw };
         if (paged) |q| {
-            st.table = p[14 + 4 * nd];
+            st.table = p[tail + 2];
             st.capacity = 0; // no rows until a stream's pages are mapped
             st.place(w, q);
         }
@@ -459,7 +468,7 @@ pub const State = struct {
     /// A paged sequence's caches on the pages of `p` (the engine's own, made before its pool, placed when it is made).
     pub fn place(st: *State, w: *const weights.Weights, p: Paged) void {
         for (st.caches, 0..) |*x, j| onPages(x, &w.config, p, st.table, j);
-        onPages(&st.mtp_caches, &w.config, p, st.table, st.caches.len);
+        if (st.mtp_caches) |*x| onPages(x, &w.config, p, st.table, st.caches.len);
     }
 
     pub fn deinit(st: *State) void {
@@ -541,12 +550,18 @@ pub const State = struct {
             c.ik = st.rings[2 * j] -% main * st.ring_row;
             c.ig = st.rings[2 * j + 1] -% main * st.ring_row;
         }
-        const j = st.caches.len;
-        st.mtp_caches.ik = st.rings[2 * j] -% mtp * st.ring_row;
-        st.mtp_caches.ig = st.rings[2 * j + 1] -% mtp * st.ring_row;
+        if (st.mtp_caches) |*x| {
+            const j = st.caches.len;
+            x.ik = st.rings[2 * j] -% mtp * st.ring_row;
+            x.ig = st.rings[2 * j + 1] -% mtp * st.ring_row;
+        }
     }
 
     pub fn recAt(st: *const State, copy: u1, li: usize) u64 {
         return st.rec + (@as(usize, copy) * st.kda_layers + li) * st.rec_layer;
     }
 };
+
+fn cachePart(p: *const [4]u64, scale_offset: ?usize, pk_rows: usize) dsa_block.Caches {
+    return .{ .lc = p[0], .ls = if (scale_offset) |offset| p[0] + offset else 0, .ik = p[1], .ig = p[2], .pk = p[3], .pk_rows = pk_rows };
+}

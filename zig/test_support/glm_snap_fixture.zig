@@ -14,6 +14,7 @@ pub const Fixture = struct {
 
     pub fn initFormat(f: *Fixture, d: *const cuda.Driver, rank: usize, world: usize, mtp: bool, kv8: bool) !void {
         var w: glm.weights.Weights = undefined;
+        w.mtp = if (mtp) @as(glm.weights.Mtp, undefined) else null;
         w.config = .{ .layers = 2, .kda_heads = 64, .kv_lora = if (kv8) 512 else 16, .i_dim = 8, .hidden = 64 };
         w.share = try glm.shard.Share.of(&w.config, rank, world);
         var layers: [2]glm.weights.Layer = undefined;
@@ -37,6 +38,29 @@ pub const Fixture = struct {
         f.e.next_snap = 1;
         f.e.announce = 0;
     }
+
+    /// Map the fixture's weights and draft mode onto a sequence's supplied pages.
+    pub fn pagedState(f: *const Fixture, d: *const cuda.Driver, kv: u64, page: u64, ids: []const u32) !glm.forward.State {
+        var layers: [2]glm.weights.Layer = undefined;
+        layers[0].mixer = .{ .mla = undefined };
+        layers[1].mixer = .{ .kda = undefined };
+        const w: glm.weights.Weights = .{
+            .gpa = t.allocator,
+            .config = f.e.c,
+            .share = f.e.share,
+            .layers = &layers,
+            .mtp = if (f.e.mtp) @as(glm.weights.Mtp, undefined) else null,
+        };
+        var st = try glm.forward.State.initPaged(t.allocator, d, &w, f.e.capacity, .{
+            .kv = kv,
+            .pages = glm.pages.tableLen(f.e.capacity),
+            .page_bytes = page,
+        });
+        st.pages = ids;
+        st.capacity = ids.len * 512;
+        return st;
+    }
+
     pub fn deinit(f: *Fixture) void {
         var it = f.e.snaps.valueIterator();
         while (it.next()) |s| glm.snapshots.free(&f.e, s);
@@ -65,7 +89,7 @@ pub const Fixture = struct {
         try same(s, expected, s.save_g, s.kda_layers * 8 * s.heads * 128 * 4);
         try same(s, expected, s.save_b, s.kda_layers * 8 * s.heads * 4);
         for (s.caches, 0..) |c, j| try f.expectCache(expected, c, j, at);
-        if (f.e.mtp) try f.expectCache(expected, s.mtp_caches, s.caches.len, head);
+        if (f.e.mtp) try f.expectCache(expected, s.mtp_caches.?, s.caches.len, head);
         try same(s, expected, s.mtp_pos_dev, 4);
         try same(s, expected, s.prompt_hidden, f.e.c.hidden * 2);
     }

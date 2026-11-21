@@ -14,7 +14,7 @@ pub fn tableLen(capacity: usize) usize {
     return (capacity + state.page_rows - 1) / state.page_rows;
 }
 
-/// What a stream of engine `e` holds: its fixed part and table (and `extra`, its other buffers), 13,056 bytes a token.
+/// What a stream of engine `e` holds: its fixed part and table, other buffers, plus its loaded layers' page rows.
 pub fn layout(gpa: std.mem.Allocator, e: *const Engine, extra: u64) !kv.Layout {
     const fixed = try state.State.pagedBytes(gpa, &e.w, e.capacity, tableLen(e.capacity));
     // TF_GLM_KV_HOST: a page costs the device only its pooled keys (the pages themselves are in host memory)

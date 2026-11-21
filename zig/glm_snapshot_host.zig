@@ -25,6 +25,7 @@ test "GLM snapshots: a short prefix fits 4 GiB even with a 524288-token configur
     d.api.cuMemFree_v2 = Sizing.free;
     d.api.cuMemsetD8_v2 = Sizing.zero;
     var w: glm.weights.Weights = undefined;
+    w.mtp = @as(glm.weights.Mtp, undefined);
     w.config = .{};
     w.share = try glm.shard.Share.of(&w.config, 0, 2);
     var layers: [glm.config.max_layers]glm.weights.Layer = undefined;
@@ -409,6 +410,7 @@ test "GLM snapshots: 0.3 GiB fits the first default TP2 prefix at 256K but not a
     d.api.cuMemFree_v2 = Sizing.free;
     d.api.cuMemsetD8_v2 = Sizing.zero;
     var w: glm.weights.Weights = undefined;
+    w.mtp = @as(glm.weights.Mtp, undefined);
     w.config = .{};
     w.share = try glm.shard.Share.of(&w.config, 0, 2);
     var layers: [glm.config.max_layers]glm.weights.Layer = undefined;
@@ -435,21 +437,6 @@ test "GLM snapshots: 0.3 GiB fits the first default TP2 prefix at 256K but not a
     try t.expect(glm.native.snap_bytes(&e, 34816) > budget);
 }
 
-/// A paged sequence of the fixture's shape (a DSA and a KDA layer), its caches on the pages at `kv`, `ids` mapped.
-fn pagedSeq(d: *const cuda.Driver, f: *const Fixture, kv: u64, page: u64, ids: []const u32) !glm.forward.State {
-    var w: glm.weights.Weights = undefined;
-    w.config = f.e.c;
-    w.share = f.e.share;
-    var layers: [2]glm.weights.Layer = undefined;
-    layers[0].mixer = .{ .mla = undefined };
-    layers[1].mixer = .{ .kda = undefined };
-    w.layers = &layers;
-    var st = try glm.forward.State.initPaged(t.allocator, d, &w, 16448, .{ .kv = kv, .pages = glm.pages.tableLen(16448), .page_bytes = page });
-    st.pages = ids;
-    st.capacity = ids.len * 512;
-    return st;
-}
-
 /// Row `r`'s first byte in a cache of `width`-byte rows, `per` rows a page when the cache is on pages.
 fn rowAt(st: *const glm.forward.State, x: glm.dsa_block.Caches, base: u64, r: usize, width: usize, per: usize) u64 {
     return if (x.pt == 0) base + r * width else base + @as(u64, st.pages[r / per]) * x.ps + (r % per) * width;
@@ -472,8 +459,8 @@ fn expectSamePrefix(c: glm.config.Config, a: *const glm.forward.State, b: *const
     try same(a.save_b, b.save_b, a.kda_layers * 8 * a.heads * 4);
     for (0..a.caches.len + 1) |j| {
         const n = if (j < a.caches.len) at else head orelse break;
-        const x = if (j < a.caches.len) a.caches[j] else a.mtp_caches;
-        const y = if (j < b.caches.len) b.caches[j] else b.mtp_caches;
+        const x = if (j < a.caches.len) a.caches[j] else a.mtp_caches.?;
+        const y = if (j < b.caches.len) b.caches[j] else b.mtp_caches.?;
         const lat = c.kv_lora * 2;
         for (0..n) |r| try same(rowAt(a, x, x.lc, r, lat, 512), rowAt(b, y, y.lc, r, lat, 512), lat);
         for (0..2) |k| try same(a.rings[2 * j + k], b.rings[2 * j + k], @min(n, a.ring_rows) * a.ring_row);
@@ -490,12 +477,13 @@ test "GLM snapshots: a paged sequence's prefix keeps and resumes through its pag
         try f.init(&d, 0, 2, mtp);
         defer f.deinit();
         const c = f.e.c;
-        const page = 2 * (512 * c.kv_lora * 2 + 128 * c.i_dim * 2); // the DSA layer's part and the MTP layer's
+        const parts: usize = if (mtp) 2 else 1;
+        const page = parts * (512 * c.kv_lora * 2 + 128 * c.i_dim * 2);
         const ids = [_]u32{ 5, 2, 9, 0, 7, 1, 3, 8, 4, 6 };
         var kv = try cuda.DeviceBuffer.alloc(&d, ids.len * page);
         defer kv.free();
         var paged = f.seq;
-        paged.st = try pagedSeq(&d, &f, kv.ptr, page, &ids);
+        paged.st = try f.pagedState(&d, kv.ptr, page, &ids);
         defer paged.st.deinit();
         const window = &f.seq;
         try f.e.prepareSnapshots(3 * f.e.stateBytes(4096));
@@ -503,7 +491,7 @@ test "GLM snapshots: a paged sequence's prefix keeps and resumes through its pag
             const head: ?usize = if (mtp) at + 7 else null;
             // a window's prefix onto the pages: the paged arena's table stays its own
             f.e.cur = window;
-            try f.mark(at, head orelse at, @intCast(at % 251));
+            try f.mark(at, head orelse 0, @intCast(at % 251));
             const id = try f.e.keepState();
             @memset(rec.bytes(paged.st.arena.buf.ptr, paged.st.arena.buf.len), 0xE9);
             @memset(rec.bytes(kv.ptr, kv.len), 0xE9);
@@ -555,7 +543,7 @@ test "GLM snapshots: while a paged stream is current, a prefix's size is the eng
     var kv = try cuda.DeviceBuffer.alloc(&d, ids.len * page);
     defer kv.free();
     var paged = f.seq;
-    paged.st = try pagedSeq(&d, &f, kv.ptr, page, &ids);
+    paged.st = try f.pagedState(&d, kv.ptr, page, &ids);
     defer paged.st.deinit();
     const own = f.e.stateBytes(4096);
     try t.expect(own < std.math.maxInt(u64));
@@ -578,10 +566,10 @@ test "GLM snapshots: with the engine's own sequence on pages too, a prefix's siz
     var kv = try cuda.DeviceBuffer.alloc(&d, ids.len * page);
     defer kv.free();
     var paged = f.seq;
-    paged.st = try pagedSeq(&d, &f, kv.ptr, page, &ids);
+    paged.st = try f.pagedState(&d, kv.ptr, page, &ids);
     defer paged.st.deinit();
     var own = f.seq; // the engine's own, on pages and holding none: no whole window anywhere
-    own.st = try pagedSeq(&d, &f, kv.ptr, page, &.{});
+    own.st = try f.pagedState(&d, kv.ptr, page, &.{});
     defer own.st.deinit();
     f.e.seqs = .empty;
     defer f.e.seqs.deinit(t.allocator);

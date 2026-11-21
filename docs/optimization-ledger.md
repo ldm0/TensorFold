@@ -411,6 +411,7 @@ below; these are estimates for planning a port, not results.
 
 16. **DFlash and DFlash2 drafters.** An external block drafter reads the target's hidden taps and drafts a block (or a
     tree) a step. It needs a trained drafter for each target; see [training a drafter](recipes/training-a-drafter.md).
+    GLM on CUDA keeps DFlash2's Q4 output head and omits the unused target MTP layer, its buffers and its KV rows.
     Qwen27 Metal retains its target-verified long-copy tail for an eligible lone greedy request at the M5
     16-row default; sampled and shared requests keep the lane core ([#3013](https://github.com/ashhart/TensorFold/issues/3013)).
 

@@ -33,6 +33,7 @@ test "GLM prompt arena: two actual sequence allocations own disjoint, charged pr
     d.api.cuMemFree_v2 = free;
     d.api.cuMemsetD8_v2 = fill;
     var w: glm.weights.Weights = undefined;
+    w.mtp = null;
     w.config = .{ .hidden = 16 };
     w.share = try glm.shard.Share.of(&w.config, 0, 1);
     w.layers = &.{};

@@ -468,12 +468,12 @@ pub const Forward = struct {
         const tail = if (last_row) (n - 1) * D * 2 else 0; // b.mx's last row, or its front
         const rows: usize = if (last_row) 1 else n; // the pass past the caches works on that row alone
         for (f.ranks, hidden) |r, h| {
-            if (r.w.mtp == null) return error.NoMtpHead;
+            const m = r.w.mtp orelse return error.NoMtpHead;
+            const caches = r.st.mtp_caches orelse return error.NoMtpHead;
             if (n == 0 or n > r.b.rows) return error.BadWindow;
             try r.st.readyMtp(f.stream, n);
             try cuda.copy_source.enqueue(f.d, r.b.ids, std.mem.sliceAsBytes(ids), f.stream);
             if (h != r.b.hin) try f.d.check(f.d.api.cuMemcpyDtoDAsync_v2(r.b.hin, h, n * D * 2, f.stream.handle), "cuMemcpyDtoDAsync");
-            const m = r.w.mtp.?;
             const b = r.b;
             try glue.embedB16(f.set(), f.stream, b.ids, r.w.embed, b.me, n, D, 1);
             // the head reads each row's next token: an image's rows one place on
@@ -486,11 +486,11 @@ pub const Forward = struct {
             const nch = @min(latent.chunksFor(r.st.mtp_len + n), b.nch);
             const k: dsa_block.Kernels = .{ .set = f.set(), .ops = f.m.ops() };
             if (!propose) {
-                try dsa_block.commit(k, f.stream, m.layer.mixer.mla, r.st.mtp_caches, b.dsa, b.normed, D, n, r.st.mtp_pos_dev, r.st.mtp_len);
+                try dsa_block.commit(k, f.stream, m.layer.mixer.mla, caches, b.dsa, b.normed, D, n, r.st.mtp_pos_dev, r.st.mtp_len);
             } else if (last_row) { // all n rows' caches, one row's attention, its partial in the slot's row 0
-                try dsa_block.blockLastRow(k, f.stream, m.layer.mixer.mla, r.st.mtp_caches, b.dsa, b.normed, D, n, r.st.mtp_pos_dev, r.st.mtp_len, nch, slot(r, 1));
+                try dsa_block.blockLastRow(k, f.stream, m.layer.mixer.mla, caches, b.dsa, b.normed, D, n, r.st.mtp_pos_dev, r.st.mtp_len, nch, slot(r, 1));
             } else {
-                try dsa_block.block(k, f.stream, m.layer.mixer.mla, r.st.mtp_caches, b.dsa, b.normed, D, n, r.st.mtp_pos_dev, r.st.mtp_len, nch, b.part_rows, slot(r, n));
+                try dsa_block.block(k, f.stream, m.layer.mixer.mla, caches, b.dsa, b.normed, D, n, r.st.mtp_pos_dev, r.st.mtp_len, nch, b.part_rows, slot(r, n));
             }
         }
         if (!propose) return;
@@ -508,7 +508,7 @@ pub const Forward = struct {
             const b = r.b;
             try glue.residualAdd(f.set(), f.stream, b.mx + tail, b.mx + tail, b.gathered, rows, D, r.w.share.world);
             try glue.rmsnorm(f.set(), f.stream, b.mx + (n - 1) * D * 2, D, m.norm, b.fnormed, D, b.fxs, c.eps, 1, D);
-            if (!b.prefill) try q4.matmul(&f.m.q4, f.stream, b.fnormed, D, b.fxs, m.draft, b.logits, 1);
+            if (!b.prefill) try q4.matmul(&f.m.q4, f.stream, b.fnormed, D, b.fxs, r.w.draft_head orelse return error.NoDraftHead, b.logits, 1);
         }
     }
 

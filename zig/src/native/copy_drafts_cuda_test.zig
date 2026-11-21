@@ -9,7 +9,7 @@ fn facts(family: Family, enabled: bool) lanes.Model {
         .glm_mtp, .glm_block => {
             const f = @import("glm_cuda");
             var e: f.engine.Engine = undefined;
-            e.mtp = true;
+            e.mtp = family == .glm_mtp;
             e.drafter = if (family == .glm_block) @ptrFromInt(16) else null;
             var b: f.lanes.Lanes = .{ .x = .{ .e = &e, .link = undefined } };
             return b.factsWithCopies(enabled);

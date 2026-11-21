@@ -61,7 +61,7 @@ fn check(boundary: usize, resumed: bool, rewind: usize) !void {
     }
     for (0..rewind) |_| {
         try st.readyMtp(stream, 1);
-        const dst = st.mtp_caches.ik + st.mtp_len;
+        const dst = st.mtp_caches.?.ik + st.mtp_len;
         try t.expect(dst >= rings[0] and dst < rings[0] + keys.len);
         const p: *u8 = @ptrFromInt(dst);
         p.* = value(st.mtp_len);
@@ -72,8 +72,8 @@ fn check(boundary: usize, resumed: bool, rewind: usize) !void {
     try t.expect(st.mtp_len >= st.mtp_base);
     const pool = st.mtp_len / 4 * 4;
     for (pool..st.mtp_len) |i| {
-        const k: *const u8 = @ptrFromInt(st.mtp_caches.ik + i);
-        const g: *const u8 = @ptrFromInt(st.mtp_caches.ig + i);
+        const k: *const u8 = @ptrFromInt(st.mtp_caches.?.ik + i);
+        const g: *const u8 = @ptrFromInt(st.mtp_caches.?.ig + i);
         try t.expectEqual(value(i), k.*);
         try t.expectEqual(value(i) ^ 0x55, g.*);
     }

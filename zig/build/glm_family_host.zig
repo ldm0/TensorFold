@@ -2,6 +2,8 @@
 const std = @import("std");
 
 pub fn steps(b: *std.Build, cuda: *std.Build.Module, glm: *std.Build.Module, mods: anytype, step: *std.Build.Step) void {
+    const heads_run = b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{"GLM draft heads:"} }));
+    b.step("test-glm-draft-heads-host", "GLM DFlash2 lane capabilities and target MTP allocation on a recording driver").dependOn(&heads_run.step);
     // GLM CUDA's startup watcher (named phases, a warning while NCCL init or a load blocks), from cuda.zig's room
     b.step("test-startup-watch-host", "Blocked startup phase warnings without a driver or communicator").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = cuda, .filters = &.{"startup watcher:"} })).step);
     const host = b.graph.host;

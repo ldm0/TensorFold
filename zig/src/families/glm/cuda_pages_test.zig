@@ -91,6 +91,7 @@ const Fake = struct {
         f.e.images = null;
         f.e.settings = .{};
         f.e.w = undefined;
+        f.e.w.mtp = @as(weights.Mtp, undefined);
         f.e.w.config = .{};
         f.e.w.share = try shard.Share.of(&f.e.w.config, 0, 2);
         f.e.w.layers = &f.layers;
